@@ -6,6 +6,14 @@
 (define-constant err-insufficient-funds (err u104))
 (define-constant err-invalid-catch (err u105))
 
+(define-constant achievement-bronze u1)
+(define-constant achievement-silver u2)
+(define-constant achievement-gold u3)
+(define-constant achievement-platinum u4)
+
+(define-data-var current-season uint u1)
+(define-data-var season-duration uint u4320)
+
 (define-map catches 
   {catch-id: uint} 
   {
@@ -167,3 +175,94 @@
       (/ (* (get sustainable-catches stats) u100) (get total-catches stats))
       u0)
     u0))
+
+
+(define-map leaderboard
+  {season: uint, fisher: principal}
+  {
+    score: uint,
+    rank: uint,
+    achievement-level: uint,
+    bounty-multiplier: uint
+  })
+
+(define-map season-metadata
+  {season: uint}
+  {
+    start-block: uint,
+    end-block: uint,
+    total-participants: uint,
+    is-active: bool
+  })
+
+(define-map fisher-achievements
+  {fisher: principal}
+  {
+    total-score: uint,
+    best-achievement: uint,
+    seasons-participated: uint,
+    total-ranks-earned: uint
+  })
+
+(define-public (start-new-season)
+  (let 
+    (
+      (season (var-get current-season))
+      (start stacks-block-height)
+      (end (+ start (var-get season-duration)))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (map-set season-metadata {season: season} 
+      {start-block: start, end-block: end, total-participants: u0, is-active: true})
+    (var-set current-season (+ season u1))
+    (ok season)))
+
+(define-public (update-fisher-score (fisher principal) (score uint))
+  (let 
+    (
+      (season (var-get current-season))
+      (achievement (calculate-achievement score))
+      (multiplier (get-multiplier achievement))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (map-set leaderboard {season: season, fisher: fisher}
+      {score: score, rank: u0, achievement-level: achievement, bounty-multiplier: multiplier})
+    (match (map-get? fisher-achievements {fisher: fisher})
+      data (map-set fisher-achievements {fisher: fisher}
+        (merge data {
+          total-score: (+ (get total-score data) score),
+          best-achievement: (if (> achievement (get best-achievement data)) achievement (get best-achievement data)),
+          seasons-participated: (+ (get seasons-participated data) u1)
+        }))
+      (map-set fisher-achievements {fisher: fisher}
+        {total-score: score, best-achievement: achievement, seasons-participated: u1, total-ranks-earned: u0}))
+    (ok true)))
+
+(define-private (calculate-achievement (score uint))
+  (if (>= score u1000) achievement-platinum
+    (if (>= score u500) achievement-gold
+      (if (>= score u250) achievement-silver
+        achievement-bronze))))
+
+(define-private (get-multiplier (achievement uint))
+  (if (is-eq achievement achievement-platinum) u150
+    (if (is-eq achievement achievement-gold) u125
+      (if (is-eq achievement achievement-silver) u110
+        u100))))
+
+(define-read-only (get-fisher-leaderboard (season uint) (fisher principal))
+  (map-get? leaderboard {season: season, fisher: fisher}))
+
+(define-read-only (get-fisher-achievements (fisher principal))
+  (map-get? fisher-achievements {fisher: fisher}))
+
+(define-read-only (get-current-season)
+  (var-get current-season))
+
+(define-read-only (get-season-info (season uint))
+  (map-get? season-metadata {season: season}))
+
+(define-read-only (get-bounty-multiplier (fisher principal))
+  (match (map-get? leaderboard {season: (var-get current-season), fisher: fisher})
+    data (get bounty-multiplier data)
+    u100))
