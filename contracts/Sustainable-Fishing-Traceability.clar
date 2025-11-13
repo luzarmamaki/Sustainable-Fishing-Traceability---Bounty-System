@@ -11,6 +11,18 @@
 (define-constant achievement-gold u3)
 (define-constant achievement-platinum u4)
 
+(define-constant grade-a-plus u95)
+(define-constant grade-a u85)
+(define-constant grade-b u75)
+(define-constant grade-c u65)
+(define-constant grade-d u50)
+
+(define-constant multiplier-a-plus u140)
+(define-constant multiplier-a u125)
+(define-constant multiplier-b u110)
+(define-constant multiplier-c u100)
+(define-constant multiplier-d u90)
+
 (define-data-var current-season uint u1)
 (define-data-var season-duration uint u4320)
 
@@ -266,3 +278,66 @@
   (match (map-get? leaderboard {season: (var-get current-season), fisher: fisher})
     data (get bounty-multiplier data)
     u100))
+
+
+(define-map catch-quality
+  {catch-id: uint}
+  {
+    grade-score: uint,
+    grade-letter: (string-ascii 2),
+    quality-multiplier: uint,
+    graded-by: principal,
+    grade-timestamp: uint
+  })
+
+(define-private (calculate-quality-score (weight uint) (block-delay uint) (sensor-rep uint))
+  (let
+    (
+      (size-score (if (>= weight u50) u40 (if (>= weight u25) u30 (if (>= weight u10) u20 u10))))
+      (freshness-score (if (<= block-delay u10) u40 (if (<= block-delay u50) u25 (if (<= block-delay u100) u15 u5))))
+      (reputation-score (/ sensor-rep u5))
+    )
+    (+ size-score (+ freshness-score reputation-score))))
+
+(define-private (get-grade-letter (score uint))
+  (if (>= score grade-a-plus) "A+"
+    (if (>= score grade-a) "A"
+      (if (>= score grade-b) "B"
+        (if (>= score grade-c) "C" "D")))))
+
+(define-private (get-quality-multiplier (score uint))
+  (if (>= score grade-a-plus) multiplier-a-plus
+    (if (>= score grade-a) multiplier-a
+      (if (>= score grade-b) multiplier-b
+        (if (>= score grade-c) multiplier-c multiplier-d)))))
+
+(define-public (grade-catch (catch-id uint))
+  (let
+    (
+      (catch-data (unwrap! (map-get? catches {catch-id: catch-id}) err-not-found))
+      (sensor-data (unwrap! (map-get? sensors {sensor-id: tx-sender}) err-invalid-sensor))
+    )
+    (asserts! (get active sensor-data) err-invalid-sensor)
+    (asserts! (get verified catch-data) err-not-found)
+    (let
+      (
+        (block-delay (- stacks-block-height (get timestamp catch-data)))
+        (quality-score (calculate-quality-score (get weight catch-data) block-delay (get reputation sensor-data)))
+        (grade-letter (get-grade-letter quality-score))
+        (quality-mult (get-quality-multiplier quality-score))
+      )
+      (map-set catch-quality {catch-id: catch-id}
+        {grade-score: quality-score, grade-letter: grade-letter, quality-multiplier: quality-mult, 
+         graded-by: tx-sender, grade-timestamp: stacks-block-height})
+      (ok {score: quality-score, grade: grade-letter, multiplier: quality-mult}))))
+
+(define-read-only (get-catch-quality (catch-id uint))
+  (map-get? catch-quality {catch-id: catch-id}))
+
+(define-read-only (calculate-premium-bounty (catch-id uint))
+  (match (map-get? catch-quality {catch-id: catch-id})
+    quality-data
+      (match (map-get? catches {catch-id: catch-id})
+        catch-data (* (* (get weight catch-data) (var-get bounty-per-kg)) (/ (get quality-multiplier quality-data) u100))
+        u0)
+    u0))
